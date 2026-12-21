@@ -1,8 +1,10 @@
 import argparse
 import csv
 import json
+import time
 from datetime import datetime, timezone
 import traci
+
 
 # Kural tabanlı adaptif kontrol parametreleri (ML yok)
 MIN_GREEN = 10          # Minimum yeşil süresi (sn)
@@ -10,6 +12,13 @@ MAX_GREEN = 35          # Maksimum yeşil süresi (sn)
 HIGH_QUEUE_THRESH = 6   # Yoğun trafik eşiği (araç)
 MED_QUEUE_THRESH = 3    # Orta trafik eşiği (araç)
 CORRIDOR_THRESH = 5     # Komşu kavşak koridor baskı eşiği
+JUNCTİON_NAME_MAP ={
+    "5648171774": "kavsak_1",
+    "7850547805": "kavsak_2",
+    "cluster_3972288918_523097698": "kavsak_3",
+}
+
+
 
 
 def map_phase_lanes(tls_id):
@@ -197,16 +206,30 @@ def run_simulation(args):
                 ])
 
                 if producer:
-                    producer.send(args.kafka_topic, value=payload)
+                    kafka_data = {
+                        "timestamp": now_iso,
+                        "junction_id": JUNCTION_NAME_MAP.get(tid, tid),
+                        "queue_length": int(q_all),
+                        "avg_speed": round(spd_all * 3.6, 2),  # m/s -> km/h
+                        "waiting_time": round(wait_all, 2),
+                    }
+                    producer.send(args.kafka_topic, value=kafka_data)
 
                 total_queue_sum += q_all
                 total_wait_sum += wait_all
                 total_speed_sum += spd_all
                 sample_count += 1
 
+           
+            if producer and args.delay > 0:
+             producer.flush()
+             time.sleep(args.delay)
+           
+
+
             if step > 100 and traci.simulation.getMinExpectedNumber() <= 0:
-                print(f"Tüm araçlar {step}. saniyede tamamlandı.")
-                break
+             print(f"Tüm araçlar {step}. saniyede tamamlandı.")
+             break
 
     finally:
         traci.close()
@@ -237,4 +260,5 @@ if __name__ == "__main__":
     parser.add_argument("--kafka", action="store_true", help="Kafka'ya canlı veri bas")
     parser.add_argument("--kafka-broker", default="localhost:9092", help="Kafka adresi")
     parser.add_argument("--kafka-topic", default="traffic.raw", help="Kafka topic adı")
+    parser.add_argument("--delay", type=float, default=0.0, help="Canlı Kafka yayınında adım arası bekleme (sn)")
     run_simulation(parser.parse_args())
