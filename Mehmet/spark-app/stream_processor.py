@@ -4,7 +4,7 @@ import urllib.request
 import json
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
-    from_json, col, window, avg, when, to_timestamp
+    from_json, col, window, avg, last, when, to_timestamp
 )
 from pyspark.sql.types import (
     StructType, StructField, StringType, IntegerType, DoubleType
@@ -22,7 +22,9 @@ schema = StructType([
     StructField("junction_id", StringType(), True),
     StructField("queue_length", IntegerType(), True),
     StructField("avg_speed", DoubleType(), True),
-    StructField("waiting_time", DoubleType(), True)
+    StructField("waiting_time", DoubleType(), True),
+    StructField("occupancy", DoubleType(), True),
+    StructField("active_plan", StringType(), True)
 ])
 
 KAFKA_TOPIC = os.getenv("KAFKA_RAW_TOPIC", "traffic.raw")
@@ -53,7 +55,9 @@ windowed_df = parsed_df \
     .agg(
         avg("queue_length").alias("avg_queue_length"),
         avg("avg_speed").alias("avg_speed"),
-        avg("waiting_time").alias("avg_waiting_time")
+        avg("waiting_time").alias("avg_waiting_time"),
+        avg("occupancy").alias("avg_occupancy"),
+        last("active_plan", ignorenulls=True).alias("active_plan")
     ) \
     .withColumn(
         "congestion_level",
@@ -81,8 +85,9 @@ def write_to_clickhouse(batch_df, batch_id):
             "avg_queue_length": round(float(row["avg_queue_length"]), 2),
             "avg_speed": round(float(row["avg_speed"]), 2),
             "avg_waiting_time": round(float(row["avg_waiting_time"]), 2),
+            "avg_occupancy": round(float(row["avg_occupancy"] or 0.0), 2),
             "congestion_level": row["congestion_level"],
-            "active_plan": "DEFAULT_PLAN",
+            "active_plan": row["active_plan"] or "DEFAULT_PLAN",
             "latency_ms": round(latency_ms, 2)
         }
         payload_lines.append(json.dumps(record))
@@ -102,7 +107,7 @@ def write_to_clickhouse(batch_df, batch_id):
 query = windowed_df.writeStream \
     .outputMode("update") \
     .foreachBatch(write_to_clickhouse) \
-    .option("checkpointLocation", "./checkpoint") \
+    .option("checkpointLocation", "./checkpoint_v2") \
     .start()
 
 print("Spark Structured Streaming calisiyor... (Durdurmak icin Ctrl+C)")
